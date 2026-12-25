@@ -1,0 +1,392 @@
+<!DOCTYPE html>
+<html lang="ru">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+<meta name="referrer" content="strict-origin-when-cross-origin">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-title" content="Study Together">
+<title>Study Together</title>
+<style>
+:root{--bg:#fbfaf7;--soft:#f0eee9;--text:#20231f;--mut:#71756e;--line:#e7e4dd;--acc:#1f6f5c;--on:#fff}
+@media(prefers-color-scheme:dark){:root{--bg:#141614;--soft:#1f2220;--text:#ecedea;--mut:#9da29b;--line:#2c302d;--acc:#6fcab0;--on:#10201b}}
+*{box-sizing:border-box}[hidden]{display:none!important}
+body{margin:0;background:var(--bg);color:var(--text);font:16px/1.5 system-ui,sans-serif}
+main{max-width:680px;margin:auto;padding:calc(16px + env(safe-area-inset-top)) 18px 96px}
+h1{font-size:28px;letter-spacing:-.02em;margin:8px 0 18px}h2{font-size:13px;text-transform:uppercase;letter-spacing:.07em;color:var(--mut);margin:28px 0 4px}
+input,select,textarea,button{font:inherit;color:inherit;min-height:46px;border-radius:14px}
+input,select,textarea{width:100%;background:var(--soft);border:1px solid transparent;padding:10px 14px;margin:4px 0}
+input[type=checkbox]{width:22px;min-height:22px;vertical-align:middle}textarea{min-height:100px}
+button{cursor:pointer;border:0;background:var(--soft);padding:8px 16px;touch-action:manipulation}
+.p{background:var(--acc);color:var(--on);font-weight:600}.wide{width:100%;margin:5px 0;min-height:54px}
+.row{display:flex;gap:8px;align-items:center}.wrap{flex-wrap:wrap}.row>input{flex:1;min-width:0}
+.item{padding:14px 0;border-bottom:1px solid var(--line);overflow-wrap:anywhere}
+.mut{color:var(--mut);font-size:14px}.link{background:none;color:var(--acc);padding:4px 8px 4px 0;min-height:36px}
+nav{position:fixed;left:0;right:0;bottom:0;display:flex;background:var(--bg);border-top:1px solid var(--line);padding:4px 4px calc(4px + env(safe-area-inset-bottom));z-index:3}
+nav button{flex:1;background:none;color:var(--mut);font-size:12px;padding:4px 0}nav .on{color:var(--acc);font-weight:700}
+.stick{position:sticky;top:0;z-index:2;background:var(--bg);padding-top:env(safe-area-inset-top);margin:0 -18px;border-bottom:1px solid var(--line)}
+.player{aspect-ratio:16/9;background:#000}.player>*{width:100%;height:100%;display:block}
+.tabs{display:flex;overflow-x:auto;padding:6px 10px;gap:4px}.tabs button{flex:1;background:none;min-height:40px;padding:4px 10px;white-space:nowrap}.tabs .on{background:var(--soft);font-weight:700}
+.w{cursor:pointer}#toast{position:fixed;left:16px;right:16px;bottom:80px;background:var(--text);color:var(--bg);padding:12px 16px;border-radius:14px;z-index:5}
+@media(min-width:900px){nav{top:0;right:auto;width:160px;flex-direction:column;justify-content:center;border:0;border-right:1px solid var(--line)}nav button{flex:none;font-size:16px}body{padding-left:160px}}
+@media(orientation:landscape) and (max-height:500px){.stick{position:static}}
+</style>
+</head>
+<body>
+<main id="app"></main>
+<nav id="nav" hidden></nav>
+<div id="toast" role="status" hidden></div>
+<script src="https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2"></script>
+<script src="config.js"></script>
+<script>
+const $=id=>document.getElementById(id);
+const esc=s=>String(s??'').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
+const LEVELS=['A1','A2','B1','B2','C1','C2'],DAYS=[0,1,3,7,16,35],CHUNK=300;
+const today=(n=0)=>{const d=new Date();d.setDate(d.getDate()+n);return d.toLocaleDateString('sv')};
+const fmt=s=>Math.floor(s/60)+':'+String(Math.floor(s%60)).padStart(2,'0');
+const lv=s=>LEVELS.map(l=>`<option ${l===s?'selected':''}>${l}</option>`).join('');
+let db,me,prof,view='home',R=null,L=null,LW=[],NT=[],MS=[],MB=[],online=[],tab='words',player=null,channel=null,timer=null,offset=0,busy=false,editing=null,toastT;
+let invite=new URLSearchParams(location.hash.slice(1)).get('room');
+
+function toast(m){$('toast').textContent=m;$('toast').hidden=false;clearTimeout(toastT);toastT=setTimeout(()=>$('toast').hidden=true,4500)}
+async function q(p){const{data,error}=await p;if(error){toast(error.message);throw error}return data}
+// one delegated handler: <button data-a="action" data-x="argument">
+document.addEventListener('click',e=>{const b=e.target.closest('[data-a]');if(b)Promise.resolve(A[b.dataset.a](b.dataset.x,b)).catch(err=>toast(err.message||'Ошибка'))});
+const btn=(a,label,x='',cls='')=>`<button class="${cls}" data-a="${a}" data-x="${esc(x)}">${label}</button>`;
+
+async function init(){
+  const c=window.CONFIG||{};
+  if(!window.supabase){$('app').innerHTML='<h1>Нет связи</h1><p>Проверьте интернет и обновите страницу.</p>';return}
+  if(!c.url||!c.key){$('app').innerHTML='<h1>Почти готово</h1><p>Откройте файл <b>config.js</b> и вставьте адрес и ключ вашего проекта Supabase.</p>';return}
+  db=supabase.createClient(c.url,c.key);
+  const{data}=await db.auth.getSession();me=data.session?.user;
+  if(!me)return auth();
+  await enter();
+}
+function auth(){
+  $('app').innerHTML=`<h1>Study Together</h1><p class="mut">Смотрите и учите английский вместе.</p><input id="em" type="email" autocomplete="email" placeholder="Email"><input id="pw" type="password" autocomplete="current-password" placeholder="Пароль (от 6 символов)">
+${btn('signin','Войти','','p wide')}<h2>Нет аккаунта?</h2><input id="nm" placeholder="Ваше имя"><select id="lvl">${lv('A2')}</select>${btn('signup','Зарегистрироваться','','wide')}`;
+}
+async function enter(){
+  prof=(await q(db.from('profiles').select().eq('id',me.id)))[0];
+  if(!prof){const m=me.user_metadata||{};prof={id:me.id,name:m.name||me.email.split('@')[0],level:LEVELS.includes(m.level)?m.level:'A2'};await q(db.from('profiles').insert(prof))}
+  const t0=Date.now(),now=await q(db.rpc('server_now'));offset=Date.parse(now)-(t0+Date.now())/2;
+  $('nav').hidden=false;
+  if(invite){const code=invite;invite=null;history.replaceState(null,'',location.pathname);await A.join(code).catch(()=>go('home'))}else await go('home');
+}
+function nav(){
+  $('nav').innerHTML=[['home','Home'],['rooms','Rooms'],['vocab','Vocabulary'],['notes','Notes'],['profile','Profile']].map(([k,n])=>btn('go',n,k,view===k||(view==='room'&&k==='rooms')?'on':'')).join('');
+}
+async function go(v){leaveView();view=v;nav();scrollTo(0,0);await V[v]()}
+function leaveView(){
+  if(view!=='room')return;
+  clearInterval(timer);if(channel)db.removeChannel(channel);channel=null;if(player?.destroy)player.destroy();player=null;R=null;L=null;editing=null;
+}
+const myRooms=()=>q(db.from('rooms').select().order('created_at',{ascending:false}));
+const roomRow=r=>`<div class="item row"><div style="flex:1"><b>${esc(r.name)}</b><div class="mut">${r.is_public?'Открытая':'Приватная'} · код ${esc(r.code)}</div></div>${btn('open','Войти',r.id,'p')}</div>`;
+
+const V={
+async home(){
+  const[rooms,words]=await Promise.all([myRooms(),q(db.from('words').select().order('created_at',{ascending:false}))]);
+  const last=rooms.find(r=>r.id===localStorage.getItem('lastRoom'))||rooms[0],due=words.filter(w=>w.due<=today()).length;
+  if(view!=='home')return;
+  $('app').innerHTML=`<h1>Привет, ${esc(prof.name)}</h1>${btn('go','Create a room','rooms','p wide')}
+<div class="row"><input id="code" placeholder="Код комнаты" autocapitalize="characters">${btn('joinCode','Join a room')}</div>${btn('go','Explore rooms','explore','wide')}
+${last?`<h2>Продолжить</h2>${roomRow(last)}`:''}
+${words.length?`<h2>Новые слова</h2><div class="item">${words.slice(0,5).map(w=>esc(w.en)).join(' · ')}<div class="mut">Выучено ${words.filter(w=>w.learned).length} из ${words.length}${due?` · повторить сегодня: ${due}`:''}</div></div>`:''}`;
+},
+async rooms(){
+  const rooms=await myRooms();if(view!=='rooms')return;
+  $('app').innerHTML=`<h1>Rooms</h1><input id="rn" maxlength="60" placeholder="Название новой комнаты"><div class="row"><select id="rp"><option value="">Приватная</option><option value="1">Открытая</option></select><select id="rm">${[1,2,4,6,10,20].map(n=>`<option value="${n}" ${n===6?'selected':''}>${n} чел.</option>`).join('')}</select></div>
+<label class="item" style="display:block"><input type="checkbox" id="ra"> Плеером управляют все</label>${btn('create','Create a room','','p wide')}${btn('go','Explore rooms','explore','wide')}<h2>Мои комнаты</h2>${rooms.map(roomRow).join('')||'<p class="mut">Пока нет комнат.</p>'}`;
+},
+async explore(){
+  const list=await q(db.rpc('explore_rooms'));if(view!=='explore')return;
+  $('app').innerHTML=`<h1>Открытые комнаты</h1>${list.map(r=>`<div class="item row"><div style="flex:1"><b>${esc(r.name)}</b><div class="mut">${r.people} из ${r.max_members}</div></div>${btn('join','Join',r.code,'p')}</div>`).join('')||'<p class="mut">Сейчас открытых комнат нет.</p>'}`;
+},
+async vocab(){
+  const all=await q(db.from('words').select().order('created_at',{ascending:false}));if(view!=='vocab')return;
+  V.words=all;
+  $('app').innerHTML=`<h1>My Vocabulary</h1><div id="card"></div><input id="s" type="search" placeholder="Поиск по слову или переводу"><div class="row"><select id="fl"><option value="">Все уровни</option>${lv('')}</select><select id="fk"><option value="">Все типы</option>${[...new Set(all.map(w=>w.kind).filter(Boolean))].map(k=>`<option>${esc(k)}</option>`).join('')}</select><select id="fs"><option value="">Все</option><option value="new">Новые</option><option value="done">Изученные</option></select></div><div id="list"></div>
+<h2>Добавить своё</h2><input id="aen" placeholder="Слово или выражение"><input id="aru" placeholder="Перевод">${btn('addOwn','Добавить','','p wide')}`;
+  ['s','fl','fk','fs'].forEach(i=>$(i).oninput=list);list();flash();
+},
+async notes(){
+  const all=await q(db.from('notes').select().order('updated_at',{ascending:false}));if(view!=='notes')return;
+  V.notesList=all;
+  $('app').innerHTML=`<h1>Notes</h1>${btn('newNote','Новая личная заметка','','p wide')}${all.map(n=>`<div class="item"><div class="mut">${n.shared?'Shared':'Personal'}${n.t!=null?' · '+fmt(n.t):''}</div><b>${esc(n.title||'Без названия')}</b><div style="white-space:pre-wrap">${esc(n.body)}</div>${btn('editNote','Изменить',n.id,'link')}${n.user_id===me.id?btn('delNote','Удалить',n.id,'link'):''}${n.video&&n.room_id?btn('openAt','К видео',[n.room_id,n.video,n.t||0].join('|'),'link'):''}</div>`).join('')||'<p class="mut">Заметок пока нет.</p>'}`;
+},
+async profile(){
+  const[words,lessons]=await Promise.all([q(db.from('words').select()),q(db.from('lessons').select('video,title,done,total'))]);if(view!=='profile')return;
+  const learned=words.filter(w=>w.learned).length;
+  $('app').innerHTML=`<h1>Profile</h1><input id="pn" value="${esc(prof.name)}"><select id="pl">${lv(prof.level)}</select>${btn('saveProf','Сохранить','','p wide')}
+<div class="item">Сохранено слов: <b>${words.length}</b><br>Повторений: <b>${words.reduce((s,w)=>s+w.reviews,0)}</b><br>Изучено: <b>${learned}</b><progress max="${words.length||1}" value="${learned}" style="width:100%;accent-color:var(--acc)"></progress>Пройдено уроков: <b>${lessons.filter(l=>l.total&&l.done>=l.total).length}</b></div>
+<h2>История</h2>${lessons.map(l=>`<div class="item">${esc(l.title||l.video)}</div>`).join('')||'<p class="mut">Пока пусто.</p>'}${btn('out','Выйти','','wide')}`;
+}};
+
+function list(){
+  const s=$('s').value.toLowerCase(),fl=$('fl').value,fk=$('fk').value,fs=$('fs').value;
+  const l=V.words.filter(w=>(w.en+' '+w.ru).toLowerCase().includes(s)&&(!fl||w.level===fl)&&(!fk||w.kind===fk)&&(!fs||w.learned===(fs==='done')));
+  $('list').innerHTML=l.map(w=>`<div class="item">${wordBody(w)}${btn('learn',w.learned?'✓ Изучено':'Отметить изученным',w.id,'link')}${btn('editWord','Изменить',w.id,'link')}${btn('delWord','Удалить',w.id,'link')}${w.video&&w.room_id?btn('openAt',`▶ ${fmt(w.t)}`,[w.room_id,w.video,w.t].join('|'),'link'):''}</div>`).join('')||'<p class="mut">Ничего нет.</p>';
+}
+const wordBody=w=>`<b>${esc(w.en)}</b> <span class="mut">${esc([w.level,w.kind].filter(Boolean).join(' · '))}</span><div>${esc(w.ru)}</div><div class="mut">${esc(w.def)}</div>${w.quote?`<div>“${esc(w.quote)}”</div>`:''}${w.ex?`<div class="mut">Ещё пример: ${esc(w.ex)}</div>`:''}${w.title?`<a class="mut" href="https://youtu.be/${esc(w.video)}?t=${w.t|0}" target="_blank" rel="noopener">${esc(w.title)}</a><br>`:''}`;
+function flash(open){
+  const w=V.words.find(w=>w.due<=today());if(!$('card'))return;
+  $('card').innerHTML=w?`<h2>Flashcards · ${V.words.filter(x=>x.due<=today()).length}</h2><div class="item"><h1>${esc(w.en)}</h1>${open?`<p>${esc(w.ru)}<br><span class="mut">${esc(w.quote||w.ex)}</span></p><div class="row">${btn('rate','Не помню','0')}${btn('rate','С трудом','1')}${btn('rate','Знаю','2','p')}</div>`:btn('reveal','Показать перевод','','p')}</div>`:'';
+}
+
+/* ---------- room ---------- */
+function ytId(u){try{const x=new URL(u.trim()),h=x.hostname.replace(/^(www|m)\./,'');const id=h==='youtu.be'?x.pathname.slice(1):h==='youtube.com'?(x.searchParams.get('v')||x.pathname.split('/')[2]):'';return /^[\w-]{11}$/.test(id||'')?id:null}catch(e){return null}}
+const canControl=()=>R&&(R.host===me.id||R.all_control);
+const expected=()=>R.pos+(R.playing?Math.max(0,(Date.now()+offset-Date.parse(R.updated_at))/1000):0);
+const P=()=>player&&player.getCurrentTime?player:null;
+
+async function openRoom(id){
+  leaveView();view='room';nav();
+  const r=(await q(db.from('rooms').select().eq('id',id)))[0];if(!r){toast('Комната недоступна');return go('rooms')}
+  R=r;localStorage.setItem('lastRoom',id);L=null;LW=[];NT=[];MS=[];MB=[];online=[];
+  $('app').innerHTML=`<div class="row">${btn('go','‹','rooms','link')}<b style="flex:1">${esc(r.name)}</b>${btn('share','Пригласить')}</div><div class="mut" id="who"></div>
+<div class="stick"><div class="player" id="box"></div><div class="tabs" id="tabs"></div></div>
+<div class="row wrap">${btn('sync','▶ Синхронизировать')}<span class="mut" id="clock"></span></div>
+<div id="ctl" ${canControl()?'':'hidden'} class="row"><input id="url" type="url" placeholder="Ссылка на YouTube">${btn('load','Открыть','','p')}</div>
+<section id="t-words"><div id="ai"></div><div id="lw"></div><h2>Добавить своё выражение</h2><input id="men" placeholder="Слово или выражение"><input id="mru" placeholder="Перевод">${btn('manual','Добавить в словарь урока','','wide')}</section>
+<section id="t-summary"><div id="sum"></div></section>
+<section id="t-notes">${btn('newShared','Новая общая заметка','','wide')}${btn('newRoomNote','Новая личная заметка','','wide')}<div id="nts"></div></section>
+<section id="t-text"><div id="tr"></div><h2>Свой файл субтитров</h2><p class="mut">SRT, VTT или текст с таймкодами.</p><input type="file" id="sub" accept=".srt,.vtt,.txt"></section>
+<section id="t-ask"><textarea id="qq" placeholder="Что означает это выражение? Почему здесь Present Perfect?"></textarea>${btn('ask','Спросить AI','','p wide')}<div id="ans" class="item" style="white-space:pre-wrap"></div></section>
+<section id="t-chat"><div id="chat"></div><div class="row"><input id="msg" placeholder="Сообщение" maxlength="1000">${btn('send','➤','','p')}</div></section>
+<p>${btn('quit',r.host===me.id?'Удалить комнату':'Выйти из комнаты','','link')}</p>`;
+  $('sub').onchange=e=>upload(e.target.files[0]).catch(x=>toast(x.message));
+  showTab(tab);
+  channel=db.channel('room-'+id,{config:{presence:{key:me.id}}});
+  for(const t of['rooms','members','lessons','lesson_words','notes','messages'])
+    channel.on('postgres_changes',{event:'*',schema:'public',table:t},()=>later(t));
+  channel.on('presence',{event:'sync'},()=>{online=Object.keys(channel.presenceState());who()})
+    .subscribe(s=>{if(s==='SUBSCRIBED'){channel.track({});['rooms','members','lesson_words','notes','messages'].forEach(later)}});
+  await refresh('members');await refresh('rooms',true);
+  if(R)timer=setInterval(tick,1000);
+}
+const pending={};
+function later(t){clearTimeout(pending[t]);pending[t]=setTimeout(()=>refresh(t).catch(()=>{}),250)}
+async function refresh(t,first){
+  if(!R)return;const id=R.id;
+  const by=name=>q(db.from(name).select().eq('room_id',id));
+  if(t==='rooms'){
+    const r=(await q(db.from('rooms').select().eq('id',id)))[0];if(!R||R.id!==id)return;
+    if(!r){toast('Комната удалена');return go('rooms')}
+    const changed=first||r.video!==R.video;R=r;$('ctl').hidden=!canControl();
+    if(changed){mount();await refresh('lessons')}else apply();
+  }else if(t==='lessons'){
+    const v=R.video,d=v?(await by('lessons')).find(l=>l.video===v):null;if(!R||R.video!==v)return;
+    L=d||null;drawLesson();await refresh('lesson_words');
+  }else if(t==='members'){const d=await by('members');if(R?.id===id){MB=d;who()}}
+  else if(t==='lesson_words'){const d=await by('lesson_words');if(R?.id===id){LW=d.filter(w=>w.video===R.video&&!w.hidden).sort((a,b)=>a.t-b.t);drawWords()}}
+  else if(t==='notes'){const d=await by('notes');if(R?.id===id){NT=d;drawNotes()}}
+  else if(t==='messages'){const d=await by('messages');if(R?.id===id){MS=d.sort((a,b)=>a.id-b.id);$('chat').innerHTML=MS.map(m=>`<div class="item"><span class="mut">${esc(m.name)}</span><div>${esc(m.body)}</div></div>`).join('')}}
+}
+function who(){if($('who'))$('who').textContent=MB.map(m=>(online.includes(m.user_id)?'● ':'○ ')+m.name+(m.user_id===R.host?' (host)':'')).join('   ')}
+function showTab(t){
+  tab=t;const names=[['words','Vocabulary'],['summary','AI Notes'],['notes','Shared Notes'],['text','Transcript'],['ask','Ask AI'],['chat','Chat']];
+  $('tabs').innerHTML=names.map(([k,n])=>btn('tab',n,k,k===t?'on':'')).join('');names.forEach(([k])=>$('t-'+k).hidden=k!==t);
+}
+
+/* player and sync: the database row is the truth, each phone follows it */
+let lastT=0,lastAt=0,quiet=0;
+function mount(){
+  if(player?.destroy)player.destroy();player=null;$('box').innerHTML=R.video?'<div id="yt"></div>':'<p style="color:#aaa;text-align:center;padding-top:20%">Видео ещё не выбрано</p>';
+  if(!R.video)return;
+  const video=R.video,make=()=>{
+    if(!R||R.video!==video||player||!$('yt'))return;
+    quiet=Date.now()+4000;lastAt=0;
+    player=new YT.Player('yt',{videoId:video,playerVars:{playsinline:1,rel:0,cc_load_policy:1,start:Math.floor(expected())},events:{
+      onReady:()=>{apply();if(R.host===me.id&&!(L?.total&&L.done>=L.total))analyze().catch(e=>toast(e.message))},
+      onStateChange:e=>{if(Date.now()<quiet||!canControl())return;if(e.data===1&&!R.playing)push(true);if(e.data===2&&R.playing)push(false)},
+      onError:e=>toast([101,150].includes(e.data)?'Автор запретил показывать это видео вне YouTube. Выберите другое.':'Это видео не открывается.')}});
+  };
+  if(window.YT?.Player)return make();
+  window.onYouTubeIframeAPIReady=()=>{if(R?.video)mount()};
+  if(!$('ytapi')){const s=document.createElement('script');s.id='ytapi';s.src='https://www.youtube.com/iframe_api';s.onerror=()=>{s.remove();toast('YouTube не загрузился')};document.head.append(s)}
+}
+async function push(playing,pos=P()?.getCurrentTime()||0,video=R.video){
+  Object.assign(R,{playing,pos,updated_at:new Date(Date.now()+offset).toISOString()});
+  await q(db.rpc('set_playback',{p_room:R.id,p_video:video,p_playing:playing,p_pos:pos}));
+}
+function apply(){
+  const p=P();if(!p||!p.seekTo)return;quiet=Date.now()+1500;lastAt=0;
+  const want=expected();if(Math.abs(p.getCurrentTime()-want)>2)p.seekTo(want,true);
+  const s=p.getPlayerState?.();if(R.playing&&s!==1&&s!==0)p.playVideo();if(!R.playing&&s===1)p.pauseVideo();
+}
+function tick(){
+  const p=P();if(!p||!R)return;const t=p.getCurrentTime(),now=Date.now();
+  $('clock').textContent=fmt(t)+(canControl()?'':' · управляет host');
+  if(now>quiet){
+    if(canControl()){if(lastAt&&Math.abs(t-lastT-(p.getPlayerState?.()===1?(now-lastAt)/1000:0))>2.5)push(R.playing,t)}
+    else if(p.getPlayerState?.()!==3)apply();
+  }
+  lastT=t;lastAt=now;
+}
+function seek(t){
+  const p=P();if(!p)return;
+  if(!canControl())return toast('Перемотать может только host.');
+  quiet=Date.now()+1500;p.seekTo(t,true);p.playVideo();push(true,t);scrollTo({top:0,behavior:'smooth'});
+}
+
+/* ---------- AI ---------- */
+async function ai(body){
+  const{data,error}=await db.functions.invoke('AI',{body:{level:prof.level,...body}});
+  if(error)throw new Error('AI-функция не отвечает. Проверьте, что она установлена.');
+  if(data.error)throw new Error(data.error==='unavailable'?'AI не может получить это видео. Загрузите файл субтитров во вкладке Transcript.':data.error);
+  return data;
+}
+function progress(m){if($('ai'))$('ai').dataset.msg=m||'';drawStatus()}
+function drawStatus(){
+  if(!$('ai'))return;const m=$('ai').dataset.msg||'',done=L?.total&&L.done>=L.total;
+  $('ai').innerHTML=`<h2>Vocabulary of this lesson · ${LW.length}</h2>${m?`<p class="mut">${esc(m)}</p>`:''}${R.video&&!busy?btn('analyze',done?'Проанализировать заново':L?.done?'Продолжить анализ':'Анализировать видео',done?'again':'','wide'):''}`;
+}
+async function saveWords(room,video,items){
+  const rows=(Array.isArray(items)?items:[]).filter(w=>w&&w.en).map(w=>({room_id:room,video,en:String(w.en).slice(0,100),ru:String(w.ru||''),def:String(w.def||''),quote:String(w.quote||''),ex:String(w.ex||''),level:String(w.level||''),kind:String(w.kind||''),t:Math.max(0,Math.floor(+w.t||0))}));
+  const uniq=[...new Map(rows.map(w=>[w.en.trim().toLowerCase(),w])).values()];
+  if(uniq.length)await q(db.from('lesson_words').upsert(uniq,{onConflict:'room_id,video,en_key',ignoreDuplicates:true}));
+}
+const saveLesson=row=>q(db.from('lessons').upsert(row,{onConflict:'room_id,video'}));
+const cleanLines=a=>(Array.isArray(a)?a:[]).filter(l=>l&&l.text).map(l=>({t:Math.max(0,Math.floor(+l.t||0)),text:String(l.text)}));
+// video is analysed in 5-minute pieces; finished pieces are saved, so it can be resumed
+async function analyze(again){
+  if(busy||!R?.video)return;const room=R.id,video=R.video;
+  const dur=P()?.getDuration?.();if(!dur){toast('Подождите, пока загрузится плеер.');return}
+  const old=(await q(db.from('lessons').select().eq('room_id',room))).find(l=>l.video===video);
+  const total=Math.ceil(dur/CHUNK);
+  const row={room_id:room,video,title:P().getVideoData?.().title||'',transcript:again?[]:old?.transcript||[],done:again?0:old?.done||0,total,summary:again?null:old?.summary||null};
+  busy=true;
+  try{
+    for(let i=row.done;i<total;i++){
+      progress(`AI слушает часть ${i+1} из ${total}…`);
+      const d=await ai({mode:'video',video,start:i*CHUNK,end:Math.ceil(Math.min(dur,(i+1)*CHUNK))});
+      row.transcript=row.transcript.concat(cleanLines(d.transcript));row.done=i+1;
+      await saveWords(room,video,d.words);await saveLesson(row);
+      if(R?.video===video){L=row;drawLesson();later('lesson_words')}
+    }
+    if(!row.transcript.length)throw new Error('В видео не нашлось английской речи.');
+    progress('AI составляет конспект…');
+    row.summary=await ai({mode:'summary',text:row.transcript.map(l=>l.text).join('\n')});await saveLesson(row);
+    if(R?.video===video){L=row;drawLesson()}
+    busy=false;progress('Готово.');
+  }catch(e){busy=false;progress(e.message)}
+  finally{busy=false;drawStatus()}
+}
+function parseSubs(txt){
+  const out=[];let t=null;
+  for(const raw of txt.replace(/\r/g,'').split('\n')){
+    const line=raw.trim(),m=line.match(/^(?:(\d+):)?(\d{1,2}):(\d{2})(?:[.,]\d+)?(.*)$/);
+    if(m){t=(+m[1]||0)*3600+ +m[2]*60+ +m[3];const rest=m[4].replace(/^\s*-->.*$/,'').trim();if(rest)out.push({t,text:rest})}
+    else if(t!=null&&line&&!/^\d+$/.test(line))out.push({t,text:line.replace(/<[^>]+>/g,'')});
+  }
+  return out;
+}
+async function upload(file){
+  if(!file||!R.video)return toast('Сначала выберите видео.');
+  if(busy)return toast('Дождитесь конца анализа.');
+  const lines=parseSubs(await file.text());if(!lines.length)return toast('В файле нет строк с таймкодами.');
+  const room=R.id,video=R.video,row={room_id:room,video,title:P()?.getVideoData?.().title||'',transcript:lines,done:0,total:1,summary:null};
+  busy=true;
+  try{
+    await saveLesson(row);
+    const all=lines.map(l=>l.t+'|'+l.text).join('\n'),n=Math.ceil(all.length/12000),step=Math.ceil(lines.length/n);
+    for(let i=0;i<lines.length;i+=step){progress('AI читает субтитры…');const d=await ai({mode:'text',text:lines.slice(i,i+step).map(l=>l.t+'|'+l.text).join('\n')});await saveWords(room,video,d.words)}
+    row.summary=await ai({mode:'summary',text:lines.map(l=>l.text).join('\n')});row.done=1;await saveLesson(row);
+    busy=false;progress('Готово.');later('lessons');
+  }catch(e){busy=false;progress(e.message)}
+  finally{busy=false;drawStatus()}
+}
+
+function drawWords(){
+  drawStatus();if(!$('lw'))return;
+  $('lw').innerHTML=LW.map(w=>`<div class="item">${wordBody(w)}${btn('seek','▶ '+fmt(w.t),w.t,'link')}${btn('take','+ Мне',w.id,'link')}${btn('know','Знаю',w.id,'link')}${btn('editLW','Изменить',w.id,'link')}${btn('hideLW','Удалить',w.id,'link')}</div>`).join('')||'<p class="mut">Пока пусто.</p>';
+}
+function drawLesson(){
+  drawStatus();if(!$('sum'))return;const s=L?.summary;
+  const block=(h,v)=>v?.length?`<h2>${h}</h2><div class="item">${[].concat(v).map(x=>esc(typeof x==='string'?x:Object.values(x).join(' — '))).join('<br>')}</div>`:'';
+  $('sum').innerHTML=s?block('Main topic',s.topic)+block('Important vocabulary',s.vocabulary)+block('Useful phrases',s.phrases)+block('Grammar',s.grammar)+block('Key ideas',s.ideas)+btn('copySum','Сохранить в мои заметки','','wide'):'<p class="mut">Конспект появится после анализа видео.</p>';
+  $('tr').innerHTML=L?.transcript?.length?L.transcript.map(l=>`<div class="item">${btn('seek',fmt(l.t),l.t,'link')}${l.text.split(' ').map(w=>`<span class="w" data-a="pick" data-x="${esc(w)}">${esc(w)}</span>`).join(' ')}</div>`).join(''):'<p class="mut">Расшифровки ещё нет.</p>';
+}
+function drawNotes(){
+  if(!$('nts'))return;
+  $('nts').innerHTML=NT.filter(n=>n.video===R.video||!n.video).map(n=>`<div class="item"><div class="mut">${n.shared?'Shared':'Personal'}</div><b>${esc(n.title||'Без названия')}</b><div style="white-space:pre-wrap">${esc(n.body)}</div>${n.t!=null?btn('seek','▶ '+fmt(n.t),n.t,'link'):''}${btn('editNote','Изменить',n.id,'link')}${n.user_id===me.id?btn('delNote','Удалить',n.id,'link'):''}</div>`).join('');
+}
+
+/* note editor with autosave (the last edit wins) */
+function editor(n){
+  editing=n.id;const d=document.createElement('div');d.id='ed';
+  d.style.cssText='position:fixed;inset:0;z-index:4;background:var(--bg);overflow:auto;padding:calc(16px + env(safe-area-inset-top)) 18px';
+  d.innerHTML=`${btn('closeEd','‹ Готово','','p')}<span class="mut" id="saved"></span><input id="et" placeholder="Заголовок" value="${esc(n.title)}"><textarea id="eb" style="min-height:45vh" placeholder="Правила, слова, свои примеры">${esc(n.body)}</textarea>`;
+  document.body.append(d);let t;
+  d.save=()=>q(db.from('notes').update({title:$('et').value,body:$('eb').value,updated_at:new Date().toISOString()}).eq('id',n.id)).then(()=>{if($('saved'))$('saved').textContent=' Сохранено'});
+  d.oninput=()=>{d.dirty=true;clearTimeout(t);$('saved').textContent=' …';t=setTimeout(()=>d.save().catch(()=>{}),700)};
+  d.stop=()=>clearTimeout(t);
+}
+async function createNote(extra){const n=(await q(db.from('notes').insert({title:'',body:'',...extra}).select()))[0];editor(n)}
+const roomNote=shared=>createNote({room_id:R.id,shared,video:R.video,t:P()&&R.video?Math.floor(P().getCurrentTime()):null});
+const personal=w=>({en:w.en,ru:w.ru,def:w.def,quote:w.quote,ex:w.ex,level:w.level,kind:w.kind,video:w.video,t:w.t,room_id:w.room_id,title:L?.title||'YouTube'});
+const addMine=row=>q(db.from('words').upsert(row,{onConflict:'user_id,en_key',ignoreDuplicates:!row.learned}));
+async function edit(table,w){
+  const ru=prompt('Перевод: '+w.en,w.ru);if(ru===null)return false;
+  await q(db.from(table).update({ru}).eq('id',w.id));return true;
+}
+
+const A={
+  go,
+  async signin(){const{data,error}=await db.auth.signInWithPassword({email:$('em').value.trim(),password:$('pw').value});if(error)throw error;me=data.user;await enter()},
+  async signup(){const{data,error}=await db.auth.signUp({email:$('em').value.trim(),password:$('pw').value,options:{data:{name:$('nm').value.trim(),level:$('lvl').value}}});if(error)throw error;if(!data.session)return toast('Подтвердите email по письму, затем войдите.');me=data.user;await enter()},
+  async out(){await db.auth.signOut();location.reload()},
+  async create(){const name=$('rn').value.trim();if(!name)return toast('Введите название.');
+    const r=(await q(db.from('rooms').insert({name,is_public:!!$('rp').value,max_members:+$('rm').value,all_control:$('ra').checked}).select()))[0];
+    await q(db.rpc('join_room',{p_code:r.code}));await openRoom(r.id)},
+  joinCode(){return A.join($('code').value)},
+  async join(code){if(!code.trim())return toast('Введите код.');await openRoom(await q(db.rpc('join_room',{p_code:code})))},
+  open:openRoom,
+  async openAt(x){const[room,video,t]=x.split('|');await openRoom(room);if(!R)return;
+    if(canControl()){await push(false,+t,video);await refresh('rooms')}else toast(R.video===video?'Момент: '+fmt(t):'Это видео сейчас не открыто. Попросите host включить его.')},
+  async share(){const url=location.origin+location.pathname+'#room='+R.code,text=`Комната «${R.name}», код ${R.code}`;
+    if(navigator.share)return navigator.share({title:'Study Together',text,url}).catch(()=>{});
+    await navigator.clipboard.writeText(url);toast('Ссылка скопирована. Код: '+R.code)},
+  async quit(){const host=R.host===me.id;if(!confirm(host?'Удалить комнату для всех?':'Выйти из комнаты?'))return;
+    await q(host?db.from('rooms').delete().eq('id',R.id):db.from('members').delete().eq('room_id',R.id).eq('user_id',me.id));await go('rooms')},
+  async load(){const v=ytId($('url').value);if(!v)return toast('Не похоже на ссылку YouTube.');$('url').value='';await push(false,0,v);await refresh('rooms')},
+  sync(){quiet=Date.now()+1500;if(P()){P().playVideo();setTimeout(()=>R&&apply(),300)}},
+  tab:showTab,
+  seek:t=>seek(+t),
+  pick(w){$('men').value=w.replace(/^[^\w']+|[^\w']+$/g,'');showTab('words');$('mru').focus()},
+  async manual(){const en=$('men').value.trim(),ru=$('mru').value.trim();if(!en||!R.video)return toast(R.video?'Введите выражение.':'Сначала выберите видео.');
+    await saveWords(R.id,R.video,[{en,ru,t:P()?.getCurrentTime()}]);$('men').value=$('mru').value='';later('lesson_words')},
+  analyze:x=>analyze(x==='again'),
+  async take(id){await addMine(personal(LW.find(w=>w.id===id)));toast('Есть в вашем словаре')},
+  async know(id){await addMine({...personal(LW.find(w=>w.id===id)),learned:true,box:5,due:today(35)});toast('Отмечено как изученное')},
+  async editLW(id){if(await edit('lesson_words',LW.find(w=>w.id===id)))later('lesson_words')},
+  async hideLW(id){await q(db.from('lesson_words').update({hidden:true}).eq('id',id));later('lesson_words')},
+  async copySum(){const s=L.summary,body=Object.entries(s).map(([k,v])=>k.toUpperCase()+'\n'+[].concat(v).map(x=>typeof x==='string'?x:Object.values(x).join(' — ')).join('\n')).join('\n\n');
+    await q(db.from('notes').insert({title:L.title||'AI Notes',body,room_id:R.id,video:L.video}));toast('Сохранено');later('notes')},
+  async ask(){const question=$('qq').value.trim();if(!question)return;$('ans').textContent='Думаю…';
+    try{const d=await ai({mode:'ask',question,context:(L?.transcript||[]).map(l=>l.text).join(' ')});$('ans').textContent=d.answer}catch(e){$('ans').textContent=e.message}},
+  async send(){const body=$('msg').value.trim();if(!body)return;await q(db.from('messages').insert({room_id:R.id,name:prof.name,body}));$('msg').value='';later('messages')},
+  newShared:()=>roomNote(true),
+  newRoomNote:()=>roomNote(false),
+  newNote:()=>createNote({}),
+  editNote(id){editor((view==='room'?NT:V.notesList).find(n=>n.id===id))},
+  async closeEd(){const d=$('ed');d.stop();if(d.dirty)await d.save();d.remove();editing=null;view==='room'?later('notes'):await V[view]()},
+  async delNote(id){if(!confirm('Удалить заметку?'))return;await q(db.from('notes').delete().eq('id',id));view==='room'?later('notes'):await V.notes()},
+  async addOwn(){const en=$('aen').value.trim();if(!en)return;await addMine({en,ru:$('aru').value.trim()});await V.vocab()},
+  reveal(){flash(true)},
+  async rate(r){const w=V.words.find(w=>w.due<=today()),box=r==='0'?0:r==='1'?Math.max(1,w.box):Math.min(5,w.box+1);
+    Object.assign(w,{box,due:today(Math.max(1,DAYS[box])),reviews:w.reviews+1,learned:box>=5||(r==='0'?false:w.learned)});
+    await q(db.from('words').update({box:w.box,due:w.due,reviews:w.reviews,learned:w.learned}).eq('id',w.id));flash();list()},
+  async learn(id){const w=V.words.find(w=>w.id===id);w.learned=!w.learned;await q(db.from('words').update({learned:w.learned}).eq('id',id));list()},
+  async editWord(id){const w=V.words.find(w=>w.id===id);if(await edit('words',w))await V.vocab()},
+  async delWord(id){if(!confirm('Удалить слово?'))return;await q(db.from('words').delete().eq('id',id));await V.vocab()},
+  async saveProf(){prof.name=$('pn').value.trim()||prof.name;prof.level=$('pl').value;await q(db.from('profiles').update({name:prof.name,level:prof.level}).eq('id',me.id));
+    toast('Сохранено')}
+};
+init().catch(e=>toast(e.message));
+</script>
+</body>
+</html>
