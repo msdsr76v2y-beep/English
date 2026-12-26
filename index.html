@@ -66,7 +66,7 @@ async function init(){
 }
 function auth(){
   $('app').innerHTML=`<h1>Study Together</h1><p class="mut">Смотрите и учите английский вместе.</p><input id="em" type="email" autocomplete="email" placeholder="Email"><input id="pw" type="password" autocomplete="current-password" placeholder="Пароль (от 6 символов)">
-${btn('signin','Войти','','p wide')}<h2>Нет аккаунта?</h2><input id="nm" placeholder="Ваше имя"><select id="lvl">${lv('A2')}</select>${btn('signup','Зарегистрироваться','','wide')}`;
+${btn('signin','Войти','','p wide')}<h2>Нет аккаунта?</h2><input id="nm" placeholder="Ваше имя"><select id="lvl">${lv('A1')}</select>${btn('signup','Зарегистрироваться','','wide')}`;
 }
 async function enter(){
   prof=(await q(db.from('profiles').select().eq('id',me.id)))[0];
@@ -150,13 +150,15 @@ async function openRoom(id){
 <div class="stick"><div class="player" id="box"></div><div class="tabs" id="tabs"></div></div>
 <div class="row wrap">${btn('sync','▶ Синхронизировать')}<span class="mut" id="clock"></span></div>
 <div id="ctl" ${canControl()?'':'hidden'} class="row"><input id="url" type="url" placeholder="Ссылка на YouTube">${btn('load','Открыть','','p')}</div>
-<section id="t-words"><div id="ai"></div><div id="lw"></div><h2>Добавить своё выражение</h2><input id="men" placeholder="Слово или выражение"><input id="mru" placeholder="Перевод">${btn('manual','Добавить в словарь урока','','wide')}</section>
-<section id="t-summary"><div id="sum"></div></section>
+<section id="t-words"><h2>Тема урока и уровень</h2><select id="fsel">${PROGRAM.map((p,i)=>`<option value="${p[0]}">Урок ${i+1}. ${p[1]}</option>`).join('')}</select><select id="lsel">${lv('A1')}</select><div id="ai"></div><div id="lw"></div><h2>Добавить своё выражение</h2><input id="men" placeholder="Слово или выражение"><input id="mru" placeholder="Перевод">${btn('manual','Добавить в словарь урока','','wide')}</section>
+<section id="t-summary"><div id="prog"></div></section>
 <section id="t-notes">${btn('newShared','Новая общая заметка','','wide')}${btn('newRoomNote','Новая личная заметка','','wide')}<div id="nts"></div></section>
 <section id="t-text"><h2>Вставить субтитры</h2><textarea id="paste" placeholder="Вставьте сюда текст субтитров (с таймкодами или без)"></textarea>${btn('fromPaste','Найти английские слова','','p wide')}<div id="tr"></div><h2>Или файл субтитров</h2><p class="mut">SRT, VTT или текст с таймкодами.</p><input type="file" id="sub" accept=".srt,.vtt,.txt"></section>
 <section id="t-ask"><textarea id="qq" placeholder="Что означает это выражение? Почему здесь Present Perfect?"></textarea>${btn('ask','Спросить AI','','p wide')}<div id="ans" class="item" style="white-space:pre-wrap"></div></section>
 <section id="t-chat"><div id="chat"></div><div class="row"><input id="msg" placeholder="Сообщение" maxlength="1000">${btn('send','➤','','p')}</div></section>
 <p>${btn('quit',r.host===me.id?'Удалить комнату':'Выйти из комнаты','','link')}</p>`;
+  $('fsel').onchange=e=>{focus=e.target.value;progress('');saveChoice().catch(x=>toast(x.message))};
+  $('lsel').onchange=e=>{lvl=e.target.value;saveChoice().catch(x=>toast(x.message))};
   $('sub').onchange=e=>upload(e.target.files[0]).catch(x=>toast(x.message));
   showTab(tab);
   channel=db.channel('room-'+id,{config:{presence:{key:me.id}}});
@@ -178,8 +180,9 @@ async function refresh(t,first){
     const changed=first||r.video!==R.video;R=r;$('ctl').hidden=!canControl();
     if(changed){mount();await refresh('lessons')}else apply();
   }else if(t==='lessons'){
-    const v=R.video,d=v?(await by('lessons')).find(l=>l.video===v):null;if(!R||R.video!==v)return;
-    L=d||null;drawLesson();await refresh('lesson_words');
+    const v=R.video,all=await by('lessons'),d=v?all.find(l=>l.video===v):null;if(!R||R.video!==v)return;
+    passed=[...new Set(all.flatMap(l=>l.summary?.passed||[]))];
+    L=d||null;focus=d?.summary?.focus||(PROGRAM.find(p=>!passed.includes(p[0]))||PROGRAM[0])[0];lvl=d?.summary?.lvl||'A1';drawLesson();await refresh('lesson_words');
   }else if(t==='members'){const d=await by('members');if(R?.id===id){MB=d;who()}}
   else if(t==='lesson_words'){const d=await by('lesson_words');if(R?.id===id){LW=d.filter(w=>w.video===R.video&&!w.hidden).sort((a,b)=>a.t-b.t);drawWords()}}
   else if(t==='notes'){const d=await by('notes');if(R?.id===id){NT=d;drawNotes()}}
@@ -187,7 +190,7 @@ async function refresh(t,first){
 }
 function who(){if($('who'))$('who').textContent=MB.map(m=>(online.includes(m.user_id)?'● ':'○ ')+m.name+(m.user_id===R.host?' (host)':'')).join('   ')}
 function showTab(t){
-  tab=t;const names=[['words','Vocabulary'],['summary','AI Notes'],['notes','Shared Notes'],['text','Transcript'],['ask','Ask AI'],['chat','Chat']];
+  tab=t;const names=[['words','Vocabulary'],['summary','Программа'],['notes','Shared Notes'],['text','Transcript'],['ask','Ask AI'],['chat','Chat']];
   $('tabs').innerHTML=names.map(([k,n])=>btn('tab',n,k,k===t?'on':'')).join('');names.forEach(([k])=>$('t-'+k).hidden=k!==t);
 }
 
@@ -232,22 +235,58 @@ function seek(t){
   quiet=Date.now()+1500;p.seekTo(t,true);p.playVideo();push(true,t);scrollTo({top:0,behavior:'smooth'});
 }
 
+/* ---------- lesson program ---------- */
+const PROGRAM=[
+ ['pronouns','Местоимения','I, you, he, she, it, we, they заменяют имя или предмет: «Anna is here. She is happy». me, him, her, us, them стоят после глагола: «call me».'],
+ ['verbs','Неправильные глаголы','Прошедшее время у них не на -ed: go → went → gone. Формы нужно запоминать тройками.'],
+ ['nouns','Существительные','Слова-предметы: кто? что? Один предмет часто идёт с a/an (a book), много предметов обычно с -s (books).'],
+ ['adjectives','Прилагательные и наречия','Прилагательное описывает предмет (a quick answer), наречие описывает действие (answer quickly).'],
+ ['grammar','Артикли и отрицания','a/an: один, любой (an перед гласным звуком). the: тот самый, понятно какой. not отрицает действие (I do not know), no стоит перед существительным (no time).']];
+let focus='pronouns',lvl='A1';
+const topic=(id=focus)=>PROGRAM.find(p=>p[0]===id);
+let passed=[];
+function drawProgram(){
+  if(!$('prog'))return;
+  $('prog').innerHTML=PROGRAM.map(([id,name,rule],i)=>`<div class="item"><div class="row"><b style="flex:1">${passed.includes(id)?'✓ ':''}Урок ${i+1}. ${name}</b>${btn('focus',id===focus?'Выбран':'Выбрать',id,id===focus?'p':'')}</div>${id===focus?`<div class="mut">${rule}</div>${R.video?btn('pass',passed.includes(id)?'Снять отметку':'Отметить урок пройденным',id,'link'):''}`:''}</div>`).join('');
+}
+function drawChoice(){
+  if($('fsel')){$('fsel').value=focus;$('lsel').value=lvl}
+  drawProgram();drawWords();
+}
+// topic, level and passed lessons live in lessons.summary, so the friend sees the same
+async function saveChoice(){
+  drawChoice();if(!R.video)return;
+  const summary={...L?.summary,focus,lvl};
+  if(L){L.summary=summary;await q(db.from('lessons').update({summary}).eq('room_id',R.id).eq('video',R.video))}
+  else{L={room_id:R.id,video:R.video,title:'',transcript:[],done:0,total:0,summary};await saveLesson(L)}
+}
+
 /* ---------- AI ---------- */
 async function ai(body){
   const{data,error}=await db.functions.invoke('AI',{body:{level:prof.level,...body}});
   if(error)throw new Error('AI-функция не отвечает (код '+(error.context?.status||'нет связи')+'). Нажмите «Продолжить анализ».');
+  if(body.mode==='text'&&!data.error&&data.focus!==body.focus)throw new Error('Обновите AI-функцию в Supabase: стоит старая версия.');
   if(data.error)throw new Error(data.error==='unavailable'?'Не удалось получить видео. Вставьте субтитры на вкладке Transcript.':data.error);
   return data;
 }
 function progress(m){if($('ai'))$('ai').dataset.msg=m||'';drawStatus()}
 function drawStatus(){
   if(!$('ai'))return;const m=$('ai').dataset.msg||'',done=L?.total&&L.done>=L.total;
-  $('ai').innerHTML=`<h2>Vocabulary of this lesson · ${LW.length}</h2>${m?`<p class="mut">${esc(m)}</p>`:''}${R.video&&!busy?btn('analyze',done?'Проанализировать заново':L?.done?'Продолжить анализ':'Анализировать видео',done?'again':'','wide'):''}`;
+  $('ai').innerHTML=`<h2>${topic()[1]} · ${LW.filter(w=>w.kind===topic()[1]).length}</h2>${m?`<p class="mut">${esc(m)}</p>`:''}${R.video&&!busy?btn('analyze','Анализировать видео','','p wide')+(done?btn('analyze','Получить субтитры из видео заново','again','link'):''):''}`;
 }
-async function saveWords(room,video,items){
-  const rows=(Array.isArray(items)?items:[]).filter(w=>w&&w.en).map(w=>({room_id:room,video,en:String(w.en).slice(0,100),ru:String(w.ru||''),def:String(w.def||''),quote:String(w.quote||''),ex:String(w.ex||''),level:String(w.level||''),kind:String(w.kind||''),t:Math.max(0,Math.floor(+w.t||0))}));
-  const uniq=[...new Map(rows.map(w=>[w.en.trim().toLowerCase(),w])).values()];
-  if(uniq.length)await q(db.from('lesson_words').upsert(uniq,{onConflict:'room_id,video,en_key',ignoreDuplicates:true}));
+async function saveWords(room,video,items,kind){
+  const have=(await q(db.from('lesson_words').select().eq('room_id',room))).filter(w=>w.video===video);
+  const key=s=>String(s).trim().toLowerCase();
+  const limit=kind===topic('nouns')[1]||kind===topic('adjectives')[1]?15:200;
+  let count=have.filter(w=>w.kind===kind&&!w.hidden).length;
+  const rows=new Map();
+  for(const w of Array.isArray(items)?items:[]){
+    if(!w?.en||count>=limit)continue;
+    const k=key(w.en);if(rows.has(k)||have.some(o=>key(o.en)===k&&o.kind===kind))continue;
+    rows.set(k,{room_id:room,video,en:String(w.en).slice(0,100),ru:String(w.ru||''),def:String(w.def||''),quote:String(w.quote||''),ex:'',level:String(w.level||''),kind,t:Math.max(0,Math.floor(+w.t||0))});count++;
+  }
+  // "hidden" is not sent, so deleted words stay deleted
+  if(rows.size)await q(db.from('lesson_words').upsert([...rows.values()],{onConflict:'room_id,video,en_key'}));
 }
 const saveLesson=row=>q(db.from('lessons').upsert(row,{onConflict:'room_id,video'}));
 const cleanLines=a=>(Array.isArray(a)?a:[]).filter(l=>l&&l.text).map(l=>({t:Math.max(0,Math.floor(+l.t||0)),text:String(l.text)}));
@@ -258,8 +297,8 @@ async function analyze(again){
   const have=old?.transcript?.length&&old.done>=old.total;
   const dur=P()?.getDuration?.();if(!have&&!dur){toast('Подождите, пока загрузится плеер.');return}
   const total=have?old.total:Math.ceil(dur/CHUNK);
-  const resume=old&&old.total===total&&(have||!again);
-  const row={room_id:room,video,title:P()?.getVideoData?.().title||old?.title||'',transcript:resume?old.transcript:[],done:resume?old.done:0,total,summary:null};
+  const keep=have&&!again,resume=keep||(!again&&old?.total===total);
+  const row={room_id:room,video,title:P()?.getVideoData?.().title||old?.title||'',transcript:resume?old.transcript:[],done:resume?old.done:0,total,summary:{...old?.summary,focus,lvl}};
   busy=true;
   try{
     for(let i=row.done;i<total;i++){
@@ -274,16 +313,17 @@ async function analyze(again){
   finally{busy=false;drawStatus()}
 }
 async function wordsFrom(row){
+  const id=focus,level=lvl,name=topic(id)[1];
   const parts=[''];
-  for(const l of row.transcript){const s=l.t+'|'+l.text.slice(0,1000)+'\n';if(parts.at(-1).length+s.length>6000)parts.push('');parts[parts.length-1]+=s}
+  for(const l of row.transcript){const s=l.t+'|'+l.text.replace(/\n/g,' ').slice(0,1000)+'\n';if(parts.at(-1).length+s.length>4000)parts.push('');parts[parts.length-1]+=s}
   for(let i=0;i<parts.length;i++){
-    progress(`Выписываю английские слова: ${i+1} из ${parts.length}…`);
-    const d=await ai({mode:'text',text:parts[i]});await saveWords(row.room_id,row.video,d.words);later('lesson_words');
+    progress(`Тема «${name}»: часть ${i+1} из ${parts.length}…`);
+    const d=await ai({mode:'text',focus:id,level,text:parts[i]});await saveWords(row.room_id,row.video,d.words,name);
   }
-  progress('Составляю конспект…');
-  row.summary=await ai({mode:'summary',text:row.transcript.map(l=>l.text).join('\n')});await saveLesson(row);
-  if(R?.video===row.video){L=row;drawLesson()}
-  busy=false;progress('Готово.');
+  busy=false;
+  if(R?.video!==row.video)return;
+  L=row;await refresh('lesson_words');
+  progress(LW.some(w=>w.kind===name)?'Готово.':`По теме «${name}» в этом видео ничего не нашлось.`);
 }
 async function fromText(text){
   if(!R?.video)return toast('Сначала выберите видео.');
@@ -291,7 +331,7 @@ async function fromText(text){
   let lines=parseSubs(text);
   if(!lines.length)lines=text.split('\n').map(s=>s.trim()).filter(Boolean).map(s=>({t:0,text:s}));
   if(!lines.length)return toast('Вставьте текст субтитров.');
-  const row={room_id:R.id,video:R.video,title:P()?.getVideoData?.().title||'',transcript:lines,done:1,total:1,summary:null};
+  const row={room_id:R.id,video:R.video,title:P()?.getVideoData?.().title||'',transcript:lines,done:1,total:1,summary:{...L?.summary,focus,lvl}};
   busy=true;showTab('words');
   try{await saveLesson(row);L=row;drawLesson();await wordsFrom(row)}
   catch(e){busy=false;progress(e.message)}
@@ -309,19 +349,13 @@ function parseSubs(txt){
 async function upload(file){if(file)await fromText(await file.text())}
 function drawWords(){
   drawStatus();if(!$('lw'))return;
-  $('lw').innerHTML=LW.map(w=>`<div class="item">${wordBody(w)}${btn('seek','▶ '+fmt(w.t),w.t,'link')}${btn('take','+ Мне',w.id,'link')}${btn('know','Знаю',w.id,'link')}${btn('editLW','Изменить',w.id,'link')}${btn('hideLW','Удалить',w.id,'link')}</div>`).join('')||'<p class="mut">Пока пусто.</p>';
+  const list=LW.filter(w=>w.kind===topic()[1]);
+  $('lw').innerHTML=list.map(w=>`<div class="item">${wordBody(w)}${btn('seek','▶ '+fmt(w.t),w.t,'link')}${btn('take','+ Мне',w.id,'link')}${btn('know','Знаю',w.id,'link')}${btn('editLW','Изменить',w.id,'link')}${btn('hideLW','Удалить',w.id,'link')}</div>`).join('')||'<p class="mut">По этой теме пока нет карточек.</p>';
 }
 function drawLesson(){
-  drawStatus();if(!$('sum'))return;const s=L?.summary;
-  const block=(h,v)=>v?.length?`<h2>${h}</h2><div class="item">${[].concat(v).map(x=>esc(typeof x==='string'?x:Object.values(x).join(' — '))).join('<br>')}</div>`:'';
-  $('sum').innerHTML=s?block('Main topic',s.topic)+block('Important vocabulary',s.vocabulary)+block('Useful phrases',s.phrases)+block('Grammar',s.grammar)+block('Key ideas',s.ideas)+btn('copySum','Сохранить в мои заметки','','wide'):'<p class="mut">Конспект появится после анализа видео.</p>';
+  drawChoice();if(!$('tr'))return;
   $('tr').innerHTML=L?.transcript?.length?L.transcript.map(l=>`<div class="item">${btn('seek',fmt(l.t),l.t,'link')}${l.text.split(' ').map(w=>`<span class="w" data-a="pick" data-x="${esc(w)}">${esc(w)}</span>`).join(' ')}</div>`).join(''):'<p class="mut">Расшифровки ещё нет.</p>';
 }
-function drawNotes(){
-  if(!$('nts'))return;
-  $('nts').innerHTML=NT.filter(n=>n.video===R.video||!n.video).map(n=>`<div class="item"><div class="mut">${n.shared?'Shared':'Personal'}</div><b>${esc(n.title||'Без названия')}</b><div style="white-space:pre-wrap">${esc(n.body)}</div>${n.t!=null?btn('seek','▶ '+fmt(n.t),n.t,'link'):''}${btn('editNote','Изменить',n.id,'link')}${n.user_id===me.id?btn('delNote','Удалить',n.id,'link'):''}</div>`).join('');
-}
-
 /* note editor with autosave (the last edit wins) */
 function editor(n){
   editing=n.id;const d=document.createElement('div');d.id='ed';
@@ -365,14 +399,19 @@ const A={
   seek:t=>seek(+t),
   pick(w){$('men').value=w.replace(/^[^\w']+|[^\w']+$/g,'');showTab('words');$('mru').focus()},
   async manual(){const en=$('men').value.trim(),ru=$('mru').value.trim();if(!en||!R.video)return toast(R.video?'Введите выражение.':'Сначала выберите видео.');
-    await saveWords(R.id,R.video,[{en,ru,t:P()?.getCurrentTime()}]);$('men').value=$('mru').value='';later('lesson_words')},
+    await saveWords(R.id,R.video,[{en,ru,t:P()?.getCurrentTime()}],topic()[1]);$('men').value=$('mru').value='';later('lesson_words')},
   analyze:x=>analyze(x==='again'),
   async take(id){await addMine(personal(LW.find(w=>w.id===id)));toast('Есть в вашем словаре')},
   async know(id){await addMine({...personal(LW.find(w=>w.id===id)),learned:true,box:5,due:today(35)});toast('Отмечено как изученное')},
   async editLW(id){if(await edit('lesson_words',LW.find(w=>w.id===id)))later('lesson_words')},
   async hideLW(id){await q(db.from('lesson_words').update({hidden:true}).eq('id',id));later('lesson_words')},
-  async copySum(){const s=L.summary,body=Object.entries(s).map(([k,v])=>k.toUpperCase()+'\n'+[].concat(v).map(x=>typeof x==='string'?x:Object.values(x).join(' — ')).join('\n')).join('\n\n');
-    await q(db.from('notes').insert({title:L.title||'AI Notes',body,room_id:R.id,video:L.video}));toast('Сохранено');later('notes')},
+  async focus(id){focus=id;progress('');await saveChoice();showTab('words')},
+  async pass(id){
+    const has=passed.includes(id);passed=has?passed.filter(x=>x!==id):[...passed,id];
+    if(!has){L=L||{room_id:R.id,video:R.video,title:'',transcript:[],done:0,total:0,summary:null};L.summary={...L.summary,focus,lvl,passed};await saveLesson(L)}
+    else for(const l of (await q(db.from('lessons').select().eq('room_id',R.id))).filter(l=>l.summary?.passed?.includes(id))){const summary={...l.summary,passed:l.summary.passed.filter(x=>x!==id)};await q(db.from('lessons').update({summary}).eq('room_id',R.id).eq('video',l.video));if(L&&l.video===L.video)L.summary=summary}
+    drawChoice();
+  },
   fromPaste:()=>fromText($('paste').value),
   async ask(){const question=$('qq').value.trim();if(!question)return;$('ans').textContent='Думаю…';
     try{const d=await ai({mode:'ask',question,context:(L?.transcript||[]).map(l=>l.text).join(' ')});$('ans').textContent=d.answer}catch(e){$('ans').textContent=e.message}},
