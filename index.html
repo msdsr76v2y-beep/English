@@ -42,7 +42,7 @@ nav button{flex:1;background:none;color:var(--mut);font-size:12px;padding:4px 0}
 <script>
 const $=id=>document.getElementById(id);
 const esc=s=>String(s??'').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
-const LEVELS=['A1','A2','B1','B2','C1','C2'],DAYS=[0,1,3,7,16,35],CHUNK=300;
+const LEVELS=['A1','A2','B1','B2','C1','C2'],DAYS=[0,1,3,7,16,35],CHUNK=60;
 const today=(n=0)=>{const d=new Date();d.setDate(d.getDate()+n);return d.toLocaleDateString('sv')};
 const fmt=s=>Math.floor(s/60)+':'+String(Math.floor(s%60)).padStart(2,'0');
 const lv=s=>LEVELS.map(l=>`<option ${l===s?'selected':''}>${l}</option>`).join('');
@@ -153,7 +153,7 @@ async function openRoom(id){
 <section id="t-words"><div id="ai"></div><div id="lw"></div><h2>Добавить своё выражение</h2><input id="men" placeholder="Слово или выражение"><input id="mru" placeholder="Перевод">${btn('manual','Добавить в словарь урока','','wide')}</section>
 <section id="t-summary"><div id="sum"></div></section>
 <section id="t-notes">${btn('newShared','Новая общая заметка','','wide')}${btn('newRoomNote','Новая личная заметка','','wide')}<div id="nts"></div></section>
-<section id="t-text"><div id="tr"></div><h2>Свой файл субтитров</h2><p class="mut">SRT, VTT или текст с таймкодами.</p><input type="file" id="sub" accept=".srt,.vtt,.txt"></section>
+<section id="t-text"><h2>Вставить субтитры</h2><textarea id="paste" placeholder="Вставьте сюда текст субтитров (с таймкодами или без)"></textarea>${btn('fromPaste','Найти английские слова','','p wide')}<div id="tr"></div><h2>Или файл субтитров</h2><p class="mut">SRT, VTT или текст с таймкодами.</p><input type="file" id="sub" accept=".srt,.vtt,.txt"></section>
 <section id="t-ask"><textarea id="qq" placeholder="Что означает это выражение? Почему здесь Present Perfect?"></textarea>${btn('ask','Спросить AI','','p wide')}<div id="ans" class="item" style="white-space:pre-wrap"></div></section>
 <section id="t-chat"><div id="chat"></div><div class="row"><input id="msg" placeholder="Сообщение" maxlength="1000">${btn('send','➤','','p')}</div></section>
 <p>${btn('quit',r.host===me.id?'Удалить комнату':'Выйти из комнаты','','link')}</p>`;
@@ -200,7 +200,7 @@ function mount(){
     if(!R||R.video!==video||player||!$('yt'))return;
     quiet=Date.now()+4000;lastAt=0;
     player=new YT.Player('yt',{videoId:video,playerVars:{playsinline:1,rel:0,cc_load_policy:1,start:Math.floor(expected())},events:{
-      onReady:()=>{apply();if(R.host===me.id&&!(L?.total&&L.done>=L.total))analyze().catch(e=>toast(e.message))},
+      onReady:()=>{apply();drawStatus()},
       onStateChange:e=>{if(Date.now()<quiet||!canControl())return;if(e.data===1&&!R.playing)push(true);if(e.data===2&&R.playing)push(false)},
       onError:e=>toast([101,150].includes(e.data)?'Автор запретил показывать это видео вне YouTube. Выберите другое.':'Это видео не открывается.')}});
   };
@@ -235,8 +235,8 @@ function seek(t){
 /* ---------- AI ---------- */
 async function ai(body){
   const{data,error}=await db.functions.invoke('AI',{body:{level:prof.level,...body}});
-  if(error)throw new Error('AI-функция не отвечает. Проверьте, что она установлена.');
-  if(data.error)throw new Error(data.error==='unavailable'?'AI не может получить это видео. Загрузите файл субтитров во вкладке Transcript.':data.error);
+  if(error)throw new Error('AI-функция не отвечает (код '+(error.context?.status||'нет связи')+'). Нажмите «Продолжить анализ».');
+  if(data.error)throw new Error(data.error==='unavailable'?'Не удалось получить видео. Вставьте субтитры на вкладке Transcript.':data.error);
   return data;
 }
 function progress(m){if($('ai'))$('ai').dataset.msg=m||'';drawStatus()}
@@ -251,28 +251,50 @@ async function saveWords(room,video,items){
 }
 const saveLesson=row=>q(db.from('lessons').upsert(row,{onConflict:'room_id,video'}));
 const cleanLines=a=>(Array.isArray(a)?a:[]).filter(l=>l&&l.text).map(l=>({t:Math.max(0,Math.floor(+l.t||0)),text:String(l.text)}));
-// video is analysed in 5-minute pieces; finished pieces are saved, so it can be resumed
+// step 1: get text (pasted subtitles, or Gemini minute by minute). step 2: only text goes to OpenRouter
 async function analyze(again){
   if(busy||!R?.video)return;const room=R.id,video=R.video;
-  const dur=P()?.getDuration?.();if(!dur){toast('Подождите, пока загрузится плеер.');return}
   const old=(await q(db.from('lessons').select().eq('room_id',room))).find(l=>l.video===video);
-  const total=Math.ceil(dur/CHUNK);
-  const row={room_id:room,video,title:P().getVideoData?.().title||'',transcript:again?[]:old?.transcript||[],done:again?0:old?.done||0,total,summary:again?null:old?.summary||null};
+  const have=old?.transcript?.length&&old.done>=old.total;
+  const dur=P()?.getDuration?.();if(!have&&!dur){toast('Подождите, пока загрузится плеер.');return}
+  const total=have?old.total:Math.ceil(dur/CHUNK);
+  const resume=old&&old.total===total&&(have||!again);
+  const row={room_id:room,video,title:P()?.getVideoData?.().title||old?.title||'',transcript:resume?old.transcript:[],done:resume?old.done:0,total,summary:null};
   busy=true;
   try{
     for(let i=row.done;i<total;i++){
-      progress(`AI слушает часть ${i+1} из ${total}…`);
-      const d=await ai({mode:'video',video,start:i*CHUNK,end:Math.ceil(Math.min(dur,(i+1)*CHUNK))});
+      progress(`Получаю субтитры: минута ${i+1} из ${total}…`);
+      const d=await ai({mode:'transcribe',video,start:i*CHUNK,end:Math.ceil(Math.min(dur,(i+1)*CHUNK))});
       row.transcript=row.transcript.concat(cleanLines(d.transcript));row.done=i+1;
-      await saveWords(room,video,d.words);await saveLesson(row);
-      if(R?.video===video){L=row;drawLesson();later('lesson_words')}
+      await saveLesson(row);if(R?.video===video){L=row;drawLesson()}
     }
-    if(!row.transcript.length)throw new Error('В видео не нашлось английской речи.');
-    progress('AI составляет конспект…');
-    row.summary=await ai({mode:'summary',text:row.transcript.map(l=>l.text).join('\n')});await saveLesson(row);
-    if(R?.video===video){L=row;drawLesson()}
-    busy=false;progress('Готово.');
+    if(!row.transcript.length)throw new Error('Речь в видео не распознана. Вставьте субтитры на вкладке Transcript.');
+    await wordsFrom(row);
   }catch(e){busy=false;progress(e.message)}
+  finally{busy=false;drawStatus()}
+}
+async function wordsFrom(row){
+  const parts=[''];
+  for(const l of row.transcript){const s=l.t+'|'+l.text.slice(0,1000)+'\n';if(parts.at(-1).length+s.length>6000)parts.push('');parts[parts.length-1]+=s}
+  for(let i=0;i<parts.length;i++){
+    progress(`Выписываю английские слова: ${i+1} из ${parts.length}…`);
+    const d=await ai({mode:'text',text:parts[i]});await saveWords(row.room_id,row.video,d.words);later('lesson_words');
+  }
+  progress('Составляю конспект…');
+  row.summary=await ai({mode:'summary',text:row.transcript.map(l=>l.text).join('\n')});await saveLesson(row);
+  if(R?.video===row.video){L=row;drawLesson()}
+  busy=false;progress('Готово.');
+}
+async function fromText(text){
+  if(!R?.video)return toast('Сначала выберите видео.');
+  if(busy)return toast('Дождитесь конца анализа.');
+  let lines=parseSubs(text);
+  if(!lines.length)lines=text.split('\n').map(s=>s.trim()).filter(Boolean).map(s=>({t:0,text:s}));
+  if(!lines.length)return toast('Вставьте текст субтитров.');
+  const row={room_id:R.id,video:R.video,title:P()?.getVideoData?.().title||'',transcript:lines,done:1,total:1,summary:null};
+  busy=true;showTab('words');
+  try{await saveLesson(row);L=row;drawLesson();await wordsFrom(row)}
+  catch(e){busy=false;progress(e.message)}
   finally{busy=false;drawStatus()}
 }
 function parseSubs(txt){
@@ -284,22 +306,7 @@ function parseSubs(txt){
   }
   return out;
 }
-async function upload(file){
-  if(!file||!R.video)return toast('Сначала выберите видео.');
-  if(busy)return toast('Дождитесь конца анализа.');
-  const lines=parseSubs(await file.text());if(!lines.length)return toast('В файле нет строк с таймкодами.');
-  const room=R.id,video=R.video,row={room_id:room,video,title:P()?.getVideoData?.().title||'',transcript:lines,done:0,total:1,summary:null};
-  busy=true;
-  try{
-    await saveLesson(row);
-    const all=lines.map(l=>l.t+'|'+l.text).join('\n'),n=Math.ceil(all.length/12000),step=Math.ceil(lines.length/n);
-    for(let i=0;i<lines.length;i+=step){progress('AI читает субтитры…');const d=await ai({mode:'text',text:lines.slice(i,i+step).map(l=>l.t+'|'+l.text).join('\n')});await saveWords(room,video,d.words)}
-    row.summary=await ai({mode:'summary',text:lines.map(l=>l.text).join('\n')});row.done=1;await saveLesson(row);
-    busy=false;progress('Готово.');later('lessons');
-  }catch(e){busy=false;progress(e.message)}
-  finally{busy=false;drawStatus()}
-}
-
+async function upload(file){if(file)await fromText(await file.text())}
 function drawWords(){
   drawStatus();if(!$('lw'))return;
   $('lw').innerHTML=LW.map(w=>`<div class="item">${wordBody(w)}${btn('seek','▶ '+fmt(w.t),w.t,'link')}${btn('take','+ Мне',w.id,'link')}${btn('know','Знаю',w.id,'link')}${btn('editLW','Изменить',w.id,'link')}${btn('hideLW','Удалить',w.id,'link')}</div>`).join('')||'<p class="mut">Пока пусто.</p>';
@@ -366,6 +373,7 @@ const A={
   async hideLW(id){await q(db.from('lesson_words').update({hidden:true}).eq('id',id));later('lesson_words')},
   async copySum(){const s=L.summary,body=Object.entries(s).map(([k,v])=>k.toUpperCase()+'\n'+[].concat(v).map(x=>typeof x==='string'?x:Object.values(x).join(' — ')).join('\n')).join('\n\n');
     await q(db.from('notes').insert({title:L.title||'AI Notes',body,room_id:R.id,video:L.video}));toast('Сохранено');later('notes')},
+  fromPaste:()=>fromText($('paste').value),
   async ask(){const question=$('qq').value.trim();if(!question)return;$('ans').textContent='Думаю…';
     try{const d=await ai({mode:'ask',question,context:(L?.transcript||[]).map(l=>l.text).join(' ')});$('ans').textContent=d.answer}catch(e){$('ans').textContent=e.message}},
   async send(){const body=$('msg').value.trim();if(!body)return;await q(db.from('messages').insert({room_id:R.id,name:prof.name,body}));$('msg').value='';later('messages')},
